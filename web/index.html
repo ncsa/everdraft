@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EverDraft</title>
+<style>
+  :root {
+    --bar:#243b53; --bg:#eef1f5; --card:#fff; --ink:#1b2430; --muted:#6b7480;
+    --line:#e2e6ea; --accent:#2a6fb0; --add:#1f7a3d; --addbg:#e9f7ee; --del:#b02424;
+    --delbg:#fdecec; --code:#f4f6f8;
+    --font:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bar:#16222f; --bg:#0f1319; --card:#171c23; --ink:#e7eaee; --muted:#9aa3ad;
+      --line:#272d36; --accent:#5b9bd5; --add:#6fd38a; --addbg:#14301d; --del:#f0908c;
+      --delbg:#3a1a1a; --code:#11161c;
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:var(--font); line-height:1.55; }
+  header { background:var(--bar); color:#fff; padding:12px 20px; display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:1.05rem; margin:0; font-weight:700; letter-spacing:.01em; }
+  header .tag { font-size:.72rem; background:#ffffff22; padding:2px 9px; border-radius:20px; color:#dde6f0; }
+  header .spacer { flex:1; }
+  .btn { font:inherit; font-size:13px; border:1px solid transparent; border-radius:8px;
+         padding:7px 14px; cursor:pointer; background:#ffffff1f; color:#fff; }
+  .btn:hover:not(:disabled) { background:#ffffff33; }
+  .btn:disabled { opacity:.55; cursor:default; }
+  .btn.primary { background:#3f86c6; }
+  .btn.primary:hover:not(:disabled) { background:#4d93d1; }
+  .chk { display:flex; align-items:center; gap:6px; font-size:12.5px; color:#dde6f0; cursor:pointer;
+         user-select:none; }
+  .chk input { accent-color:#3f86c6; cursor:pointer; }
+  .chk:has(input:disabled) { opacity:.5; cursor:default; }
+  .docsel { font:inherit; font-size:13px; background:#ffffff1f; color:#fff; border:1px solid #ffffff33;
+            border-radius:8px; padding:6px 10px; max-width:260px; }
+  .docsel option { color:#1b2430; }
+  main { max-width:1200px; margin:0 auto; padding:16px; display:grid;
+         grid-template-columns:minmax(300px,2fr) 3fr; gap:16px; align-items:start; }
+  @media (max-width:820px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  .pane { padding:14px 15px; }
+  .pane + .pane { border-top:1px solid var(--line); }
+  .lbl { display:flex; align-items:center; gap:8px; margin:0 0 7px; font-size:12px;
+         text-transform:uppercase; letter-spacing:.05em; color:var(--muted); font-weight:600; }
+  .lbl .spacer { flex:1; }
+  textarea { width:100%; border:1px solid var(--line); border-radius:9px; background:var(--bg);
+             color:var(--ink); font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+             padding:10px 11px; resize:vertical; }
+  textarea.notes { min-height:230px; } textarea.prompt { min-height:120px; }
+  .mini { font:inherit; font-size:12px; border:1px solid var(--line); background:var(--card);
+          color:var(--accent); border-radius:7px; padding:4px 10px; cursor:pointer; }
+  .mini:hover { background:var(--code); } .mini:disabled { opacity:.5; cursor:default; }
+  .saved { color:var(--add); font-size:11px; }
+  .tabs { display:flex; gap:4px; padding:10px 12px 0; border-bottom:1px solid var(--line); }
+  .tab { font:inherit; font-size:13px; border:0; background:none; color:var(--muted); cursor:pointer;
+         padding:8px 12px; border-bottom:2px solid transparent; }
+  .tab.active { color:var(--ink); border-bottom-color:var(--accent); font-weight:600; }
+  .tab .count { color:var(--muted); font-size:11px; }
+  .body { padding:16px 18px 20px; min-height:300px; }
+  .muted { color:var(--muted); }
+  .doc h1,.doc h2,.doc h3 { line-height:1.25; } .doc h1 { font-size:1.5rem; } .doc h2 { font-size:1.25rem; }
+  .doc pre { background:var(--code); border:1px solid var(--line); border-radius:8px; padding:11px 13px; overflow:auto; }
+  .doc code { background:var(--code); padding:1px 5px; border-radius:4px; font-size:.92em; }
+  .doc pre code { background:none; padding:0; }
+  .doc table { border-collapse:collapse; } .doc th,.doc td { border:1px solid var(--line); padding:6px 10px; }
+  .doc blockquote { margin:0; padding:2px 14px; border-left:3px solid var(--line); color:var(--muted); }
+  .toolbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; font-size:13px; }
+  select { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--line);
+           border-radius:7px; background:var(--card); color:var(--ink); }
+  .vlist { display:grid; gap:7px; }
+  .ver { display:flex; align-items:center; gap:10px; padding:8px 11px; border:1px solid var(--line);
+         border-radius:9px; background:var(--bg); font-size:13px; }
+  .ver .vn { font-weight:600; } .ver .vm { color:var(--muted); font-size:12px; }
+  .ver .spacer { flex:1; } .ver a { color:var(--accent); text-decoration:none; font-size:12.5px; }
+  .ver a:hover { text-decoration:underline; }
+  .diff { font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+          border:1px solid var(--line); border-radius:9px; overflow:hidden; }
+  .dl { display:flex; white-space:pre-wrap; word-break:break-word; padding:1px 10px 1px 26px; position:relative; }
+  .dl.add { background:var(--addbg); color:var(--add); }
+  .dl.del { background:var(--delbg); color:var(--del); }
+  .dl.add::before { content:"+"; position:absolute; left:9px; opacity:.7; }
+  .dl.del::before { content:"\2212"; position:absolute; left:9px; opacity:.7; }
+  .dl.equal { color:var(--muted); }
+  .pill { font-size:11.5px; padding:1px 8px; border-radius:20px; }
+  .pill.add { background:var(--addbg); color:var(--add); } .pill.del { background:var(--delbg); color:var(--del); }
+  .modebtns { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .modebtn { font:inherit; font-size:12px; border:0; background:var(--card); color:var(--muted);
+             padding:4px 11px; cursor:pointer; }
+  .modebtn.active { background:var(--accent); color:#fff; }
+  .redline { white-space:pre-wrap; word-break:break-word; border:1px solid var(--line);
+             border-radius:9px; padding:14px 16px; font:14px/1.7 var(--font); }
+  .redline ins { background:var(--addbg); color:var(--add); text-decoration:none; border-radius:3px; padding:0 1px; }
+  .redline del { background:var(--delbg); color:var(--del); text-decoration:line-through; border-radius:3px; padding:0 1px; }
+  .err { color:var(--del); font-size:13px; margin-top:10px; }
+  .spin { display:inline-block; width:12px; height:12px; border:2px solid #ffffff66;
+          border-top-color:#fff; border-radius:50%; animation:spin .7s linear infinite; vertical-align:-2px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>EverDraft</h1>
+  <span class="tag" id="model">—</span>
+  <select id="docSel" class="docsel" title="Switch document"></select>
+  <button class="btn" id="newDoc">+ New</button>
+  <span class="spacer"></span>
+  <label class="chk" id="closeWrap"
+         title="When this document already has a version, revise it minimally instead of rewriting from scratch">
+    <input type="checkbox" id="stayClose"> Stay close to previous
+  </label>
+  <button class="btn primary" id="gen">Generate</button>
+</header>
+
+<main>
+  <!-- left: inputs -->
+  <div class="card">
+    <div class="pane">
+      <div class="lbl">Notes <span class="spacer"></span>
+        <span class="saved" id="notesSaved"></span>
+        <button class="mini" id="saveNotes">Save</button></div>
+      <textarea class="notes" id="notes" placeholder="Paste or jot your rough notes here…"></textarea>
+      <div id="notesFolder" style="display:none"></div>
+    </div>
+    <div class="pane">
+      <div class="lbl">Prompt (how to write it up) <span class="spacer"></span>
+        <span class="saved" id="promptSaved"></span>
+        <button class="mini" id="savePrompt">Save</button></div>
+      <textarea class="prompt" id="prompt" placeholder="e.g. Write a clear executive brief from these notes…"></textarea>
+    </div>
+  </div>
+
+  <!-- right: output -->
+  <div class="card">
+    <div class="tabs">
+      <button class="tab active" data-tab="doc">Document</button>
+      <button class="tab" data-tab="diff">Diff</button>
+      <button class="tab" data-tab="history">History <span class="count" id="histCount"></span></button>
+    </div>
+    <div class="body" id="body"></div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => (s==null?"":String(s)).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+let state = null, tab = "doc", diffVersion = null, diffMode = "changes", lastDiff = null;
+
+function when(ts){ return ts ? new Date(ts*1000).toLocaleString() : "—"; }
+
+async function jget(u){ const r = await fetch(u); return r.json().catch(()=>({})); }
+async function jpost(u, body){
+  const r = await fetch(u, {method:"POST", headers:{"Content-Type":"application/json"},
+                           body: body?JSON.stringify(body):null});
+  return r.json().catch(()=>({}));
+}
+
+function buildDocPicker(){
+  const sel = $("docSel");
+  const docs = state.documents || [];
+  const active = state.active && state.active.slug;
+  sel.innerHTML = docs.map(d =>
+    `<option value="${esc(d.slug)}" ${d.slug===active?"selected":""}>${esc(d.title)}${d.versions?`  (${d.versions})`:""}</option>`
+  ).join("") || `<option value="">(no documents)</option>`;
+  sel.disabled = !docs.length;
+}
+
+function setInputsEnabled(on){
+  ["gen","saveNotes","savePrompt","notes","prompt","stayClose"].forEach(id => $(id).disabled = !on);
+}
+
+function fmtSize(n){
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n/1024).toFixed(1) + " KB";
+  return (n/1048576).toFixed(1) + " MB";
+}
+const encPath = p => p.split("/").map(encodeURIComponent).join("/");
+
+// Notes pane when the document's notes are a folder: a read-only list of every file
+// that gets fed to the model (edit them on disk; click to preview one here).
+function renderNotesFolder(){
+  const srcs = state.notes_sources || [], total = state.notes_chars || 0;
+  const box = $("notesFolder");
+  if (!srcs.length){
+    box.innerHTML = '<p class="muted">The <code>notes/</code> folder is empty. Drop in text '
+      + 'files — or subfolders of them — then click <b>Generate</b>. Everything under '
+      + '<code>notes/</code> is used.</p>';
+    return;
+  }
+  box.innerHTML =
+    `<p class="muted" style="margin:0 0 8px">${srcs.length} file${srcs.length>1?"s":""} under `
+    + `<code>notes/</code> · all included · ${total.toLocaleString()} chars</p>`
+    + `<div class="vlist">` + srcs.map(s => `
+        <div class="ver">
+          <span class="vn">${esc(s.path)}</span>
+          ${s.kind && s.kind!=="text" && !/^(md|txt|markdown)$/.test(s.kind)
+            ? `<span class="pill" style="background:var(--code);color:var(--muted)">${esc(s.kind)}</span>` : ""}
+          <span class="spacer"></span>
+          <span class="vm">${fmtSize(s.size)}</span>
+          <a href="#" data-note="${esc(s.path)}">view</a>
+        </div>`).join("") + `</div><div id="noteViewer"></div>`;
+  box.querySelectorAll("[data-note]").forEach(a => a.onclick = async e => {
+    e.preventDefault();
+    const d = await jget(`/api/notes/file/${encPath(a.dataset.note)}`);
+    $("noteViewer").innerHTML =
+      `<div class="toolbar" style="margin-top:12px"><b>${esc(a.dataset.note)}</b></div>`
+      + `<div class="doc">${d.html||""}</div>`;
+    $("noteViewer").scrollIntoView({behavior:"smooth", block:"nearest"});
+  });
+}
+
+async function load(){
+  state = await jget("/api/state");
+  $("model").textContent = state.model || "model";
+  buildDocPicker();
+  if (!state.active){                           // no documents yet
+    setInputsEnabled(false);
+    $("notes").value = ""; $("prompt").value = "";
+    $("histCount").textContent = "";
+    $("body").innerHTML = '<p class="muted">No documents yet. Click <b>+ New</b> to create your first document.</p>';
+    return;
+  }
+  setInputsEnabled(true);
+  const folder = state.notes_mode === "folder";
+  $("notes").style.display = folder ? "none" : "";
+  $("saveNotes").style.display = folder ? "none" : "";
+  $("notesSaved").style.display = folder ? "none" : "";
+  $("notesFolder").style.display = folder ? "" : "none";
+  if (folder) renderNotesFolder(); else $("notes").value = state.notes || "";
+  $("prompt").value = state.prompt || "";
+  $("histCount").textContent = state.versions && state.versions.length ? `(${state.versions.length})` : "";
+  render();
+}
+
+async function switchTo(slug){ await jpost("/api/documents/select", {slug}); diffVersion=null; await load(); setTab("doc"); }
+
+function setTab(t){ tab = t; document.querySelectorAll(".tab").forEach(b =>
+  b.classList.toggle("active", b.dataset.tab===t)); render(); }
+
+function render(){
+  if (!state) return;
+  if (tab === "doc") return renderDoc();
+  if (tab === "diff") return renderDiff();
+  if (tab === "history") return renderHistory();
+}
+
+function renderDoc(){
+  const c = state.current || {};
+  $("body").innerHTML =
+    `<div class="toolbar">
+       <b>document.md</b>
+       ${c.exists ? `<a class="ver" style="border:0;background:none;padding:0" href="/api/download/current">download</a>` : ""}
+       <span class="spacer" style="flex:1"></span>
+     </div>
+     <div class="doc">${c.exists ? c.html : '<p class="muted">No document yet. Add notes and click <b>Generate</b>.</p>'}</div>`;
+}
+
+async function renderHistory(){
+  const vs = state.versions || [];
+  if (!vs.length){ $("body").innerHTML = '<p class="muted">No versions yet. Each Generate keeps the previous document here.</p>'; return; }
+  $("body").innerHTML = `<div class="vlist">` + vs.map(v => `
+    <div class="ver">
+      <span class="vn">${esc(v.name)}</span>
+      <span class="vm">${when(v.modified)}</span>
+      <span class="spacer"></span>
+      <a href="#" data-view="${esc(v.name)}">view</a>
+      <a href="#" data-diff="${esc(v.name)}">diff vs current</a>
+      <a href="/api/download/version/${encodeURIComponent(v.name)}">download</a>
+    </div>`).join("") + `</div><div id="viewer"></div>`;
+  $("body").querySelectorAll("[data-view]").forEach(a => a.onclick = async e => {
+    e.preventDefault();
+    const d = await jget(`/api/version/${encodeURIComponent(a.dataset.view)}`);
+    $("viewer").innerHTML = `<div class="toolbar" style="margin-top:16px"><b>${esc(a.dataset.view)}</b></div><div class="doc">${d.html||""}</div>`;
+    $("viewer").scrollIntoView({behavior:"smooth", block:"start"});
+  });
+  $("body").querySelectorAll("[data-diff]").forEach(a => a.onclick = e => {
+    e.preventDefault(); diffVersion = a.dataset.diff; setTab("diff");
+  });
+}
+
+async function renderDiff(){
+  const vs = state.versions || [];
+  if (!vs.length){ $("body").innerHTML = '<p class="muted">Nothing to compare yet — generate at least twice to build history.</p>'; return; }
+  const sel = diffVersion || vs[0].name;
+  const options = vs.map(v => `<option value="${esc(v.name)}" ${v.name===sel?"selected":""}>${esc(v.name)}  ·  ${when(v.modified)}</option>`).join("");
+  $("body").innerHTML = `
+    <div class="toolbar">
+      <span class="muted">Compare</span>
+      <select id="diffSel">${options}</select>
+      <span class="muted">→ current</span>
+      <span class="modebtns">
+        <button class="modebtn ${diffMode==="changes"?"active":""}" data-mode="changes" title="The document with changes marked inline">Changes</button>
+        <button class="modebtn ${diffMode==="lines"?"active":""}" data-mode="lines" title="Line-by-line diff">Lines</button>
+      </span>
+      <span class="spacer" style="flex:1"></span>
+      <span id="diffStat"></span>
+    </div>
+    <div id="diffOut" class="muted">Loading…</div>`;
+  $("diffSel").onchange = () => { diffVersion = $("diffSel").value; lastDiff = null; renderDiff(); };
+  $("body").querySelectorAll(".modebtn").forEach(b => b.onclick = () => {
+    diffMode = b.dataset.mode;
+    document.querySelectorAll(".modebtn").forEach(x => x.classList.toggle("active", x===b));
+    renderDiffBody();
+  });
+  lastDiff = await jget(`/api/diff?version=${encodeURIComponent(sel)}`);
+  $("diffStat").innerHTML = `<span class="pill add">+${lastDiff.added||0}</span> <span class="pill del">−${lastDiff.removed||0}</span>`;
+  renderDiffBody();
+}
+
+function renderDiffBody(){
+  const d = lastDiff, out = $("diffOut");
+  if (!d) return;
+  if ((d.added||0) === 0 && (d.removed||0) === 0){
+    out.className = "muted"; out.innerHTML = '<p class="muted">Identical — no differences.</p>'; return;
+  }
+  if (diffMode === "changes"){                       // rendered redline (tracked changes)
+    out.className = "redline";
+    out.innerHTML = d.inline || "";
+  } else {                                            // line-by-line diff
+    out.className = "diff";
+    out.innerHTML = (d.rows || []).map(r =>
+      `<div class="dl ${r.tag}">${esc(r.text)||"&nbsp;"}</div>`).join("");
+  }
+}
+
+// saving + generating
+function flashSaved(el){ el.textContent = "saved"; setTimeout(()=>el.textContent="", 1500); }
+$("saveNotes").onclick = async () => { await jpost("/api/notes", {text:$("notes").value}); flashSaved($("notesSaved")); };
+$("savePrompt").onclick = async () => { await jpost("/api/prompt", {text:$("prompt").value}); flashSaved($("promptSaved")); };
+
+$("gen").onclick = async () => {
+  const b = $("gen"); b.disabled = true; b.innerHTML = '<span class="spin"></span> Generating…';
+  // save current edits first so the generation uses what's on screen
+  // (in folder mode the notes live on disk — nothing to save from the textarea)
+  if (state.notes_mode !== "folder") await jpost("/api/notes", {text:$("notes").value});
+  await jpost("/api/prompt", {text:$("prompt").value});
+  const res = await jpost("/api/generate", {conservative: $("stayClose").checked});
+  b.disabled = false; b.textContent = "Generate";
+  if (!res.ok){
+    await load(); setTab("doc");
+    $("body").insertAdjacentHTML("beforeend", `<div class="err">⚠ ${esc(res.error||"generation failed")}</div>`);
+    return;
+  }
+  await load();
+  // if we archived a previous version, show the diff; else show the document
+  if (res.archived){ diffVersion = res.archived; setTab("diff"); }
+  else setTab("doc");
+};
+
+$("docSel").onchange = () => { if ($("docSel").value) switchTo($("docSel").value); };
+$("newDoc").onclick = async () => {
+  const name = (prompt("Name this document:") || "").trim();
+  if (!name) return;
+  const r = await jpost("/api/documents/new", {name});
+  if (r && r.error){ alert(r.error); return; }
+  diffVersion = null; await load(); setTab("doc");
+};
+
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+
+// remember the "stay close" choice across reloads (per-viewer convenience)
+try { $("stayClose").checked = localStorage.getItem("everdraft.stayClose") === "1"; } catch(e){}
+$("stayClose").addEventListener("change", () => {
+  try { localStorage.setItem("everdraft.stayClose", $("stayClose").checked ? "1" : "0"); } catch(e){}
+});
+
+load();
+</script>
+</body>
+</html>

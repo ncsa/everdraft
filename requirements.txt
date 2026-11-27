@@ -1,0 +1,11 @@
+# EverDraft runtime dependencies
+Flask>=3.0            # web app (server.py)
+openai>=1.40          # model calls via the Lumen gateway (everdraft.py)
+Markdown>=3.5         # render the document + versions as HTML
+# Werkzeug ships with Flask; imported directly for the optional Basic-auth hashes.
+Werkzeug>=3.0
+
+# Text extraction for binary note sources under a document's notes/ folder.
+pypdf>=4.0            # PDF  -> text
+python-docx>=1.1      # DOCX -> text
+openpyxl>=3.1         # XLSX -> text

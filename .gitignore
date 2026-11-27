@@ -1,0 +1,17 @@
+# Secrets & credentials
+*_key.txt
+users.csv
+
+# Documents are the app's working data: each documents/<slug>/ has its own
+# notes.txt, prompt.md, document.md and History/. The root prompt.md (the template
+# new documents start from) IS tracked.
+documents/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS
+.DS_Store
