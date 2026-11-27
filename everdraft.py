@@ -156,35 +156,79 @@ def _looks_text(path):
         return False
 
 
+SUMMARY_NAME = "summary.txt"                        # per-subfolder rollup (generated)
+SUMMARY_META = ".summary.json"                      # its input manifest (for staleness)
+
+
+def _kind(name):
+    return os.path.splitext(name)[1].lower().lstrip(".") or "text"
+
+
+def _includable(full):
+    """True if a file should be fed to the model (text, or an extractable PDF/DOCX/XLSX,
+    within the size caps)."""
+    try:
+        size = os.path.getsize(full)
+    except OSError:
+        return False
+    if os.path.splitext(full)[1].lower() in EXTRACT_EXTS:
+        return size <= NOTES_MAX_DOC
+    return size <= NOTES_MAX_FILE and _looks_text(full)
+
+
+def _entries_for(d, rel):
+    """The effective sources representing the folder notes/<rel> (rel '' = the root):
+    every direct, includable file (fed in full) plus each immediate subfolder — represented
+    by its summary.txt when one exists, otherwise expanded into its own files. Returns a
+    list of entries: files {path, size, kind} and summaries {path, kind:'summary',
+    summary_path, size, covers, stale}. Paths are relative to notes/."""
+    base = os.path.join(notes_dir(d), rel) if rel else notes_dir(d)
+    entries = []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return entries
+    for fn in names:                                # direct files, in full
+        full = os.path.join(base, fn)
+        if fn.startswith(".") or fn == SUMMARY_NAME or not os.path.isfile(full):
+            continue
+        if not _includable(full):
+            continue
+        p = f"{rel}/{fn}" if rel else fn
+        entries.append({"path": p, "size": os.path.getsize(full), "kind": _kind(fn)})
+    for sub in names:                               # subfolders, by summary or expanded
+        full = os.path.join(base, sub)
+        if sub.startswith(".") or not os.path.isdir(full):
+            continue
+        subrel = f"{rel}/{sub}" if rel else sub
+        summ = os.path.join(full, SUMMARY_NAME)
+        if os.path.isfile(summ) and _read(summ).strip():
+            entries.append({"path": subrel, "kind": "summary",
+                            "summary_path": f"{subrel}/{SUMMARY_NAME}",
+                            "size": os.path.getsize(summ),
+                            "covers": len(_folder_input_files(d, subrel)),
+                            "stale": summary_stale(d, subrel)})
+        else:
+            entries.extend(_entries_for(d, subrel))
+    return entries
+
+
 def notes_sources(d):
-    """Text files under the document's notes/ folder that will be fed to the model,
-    as sorted relative paths with sizes: [{path, size}] (empty if there is no folder)."""
-    root = notes_dir(d)
-    out = []
-    if not os.path.isdir(root):
-        return out
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(n for n in dirnames if not n.startswith("."))
-        for fn in sorted(filenames):
-            if fn.startswith("."):
-                continue
-            full = os.path.join(dirpath, fn)
-            if not os.path.isfile(full):
-                continue
-            try:
-                size = os.path.getsize(full)
-            except OSError:
-                continue
-            ext = os.path.splitext(fn)[1].lower()
-            if ext in EXTRACT_EXTS:                  # PDF/DOCX/XLSX — extracted later
-                if size > NOTES_MAX_DOC:
-                    continue
-            elif size > NOTES_MAX_FILE or not _looks_text(full):
-                continue
-            rel = os.path.relpath(full, root).replace(os.sep, "/")
-            out.append({"path": rel, "size": size, "kind": ext.lstrip(".") or "text"})
-    out.sort(key=lambda s: s["path"])
-    return out
+    """Effective sources fed to the model for the active document: root files in full,
+    each subfolder represented by its summary.txt when present, plus a sibling notes.txt.
+    Empty when there is no notes/ folder."""
+    if not os.path.isdir(notes_dir(d)):
+        return []
+    entries = _entries_for(d, "")
+    np = notes_path(d)                              # sibling notes.txt (folder mode uses both)
+    if os.path.isfile(np) and not any(e["path"] == "notes.txt" for e in entries):
+        try:
+            size = os.path.getsize(np)
+        except OSError:
+            size = 0
+        if size:
+            entries.append({"path": "notes.txt", "size": size, "kind": "text"})
+    return entries
 
 
 def notes_mode(d):
@@ -192,31 +236,165 @@ def notes_mode(d):
     return "folder" if os.path.isdir(notes_dir(d)) else "file"
 
 
-def notes_source_path(slug, relpath):
-    """Absolute path of one file inside a document's notes/ folder, or None if the
-    path escapes the folder or isn't a file."""
-    root = os.path.realpath(notes_dir(doc_dir(slug)))
-    full = os.path.realpath(os.path.join(root, relpath))
+def _resolve_source(d, relpath):
+    """Absolute path of one included notes source (traversal-safe), or None. Resolves
+    files inside notes/ and, in folder mode, the sibling notes.txt (path "notes.txt")."""
+    root = os.path.realpath(notes_dir(d))
+    full = os.path.realpath(os.path.join(root, relpath.replace("/", os.sep)))
     if (full == root or full.startswith(root + os.sep)) and os.path.isfile(full):
         return full
+    if relpath == "notes.txt":                      # sibling notes.txt (folder mode uses both)
+        np = notes_path(d)
+        if os.path.isfile(np):
+            return np
     return None
 
 
+def notes_source_path(slug, relpath):
+    """Absolute path of one notes source for the given document, or None if it escapes
+    the folder or isn't a real file."""
+    return _resolve_source(doc_dir(slug), relpath)
+
+
+def _entries_text(d, entries, label_base=""):
+    """Concatenate a list of entries into the text handed to the model: each file in full,
+    each subfolder by its summary, under a `===== label =====` header. `label_base` strips a
+    leading folder prefix from the displayed labels (so a folder's own summary reads with
+    paths relative to that folder) without affecting how files are resolved."""
+    parts = []
+    for e in entries:
+        label = e["path"]
+        if label_base and label.startswith(label_base + "/"):
+            label = label[len(label_base) + 1:]
+        if e.get("kind") == "summary":
+            full = _resolve_source(d, e["summary_path"])
+            header = f"===== {label}/ (folder summary) ====="
+        else:
+            full = _resolve_source(d, e["path"])
+            header = f"===== {label} ====="
+        if not full:
+            continue
+        text = note_text(full).rstrip()
+        if not text:                                # empty or unextractable — contributes nothing
+            continue
+        parts.append(f"{header}\n{text}\n")
+    return "\n".join(parts)
+
+
 def collect_notes(d):
-    """The notes text handed to the model. If a notes/ folder exists, concatenate every
-    text file under it (recursively), each preceded by a `===== relative/path =====`
-    header so the model can tell the sources apart; otherwise read notes.txt."""
+    """The notes text handed to the model. With a notes/ folder: root files in full, each
+    subfolder represented by its summary.txt when present (else its files), plus a sibling
+    notes.txt. With no folder, just read notes.txt."""
     if os.path.isdir(notes_dir(d)):
-        root = notes_dir(d)
-        parts = []
-        for src in notes_sources(d):
-            full = os.path.join(root, src["path"].replace("/", os.sep))
-            text = note_text(full).rstrip()
-            if not text:                            # empty or unextractable — contributes nothing
-                continue
-            parts.append(f"===== {src['path']} =====\n{text}\n")
-        return "\n".join(parts)
+        return _entries_text(d, notes_sources(d))
     return _read(notes_path(d))
+
+
+# --- per-subfolder summaries ------------------------------------------------------
+SUMMARY_PROMPT = (
+    "You are condensing source material that will feed into a larger document. Write a "
+    "faithful, information-dense summary of the material below: keep the key facts, names, "
+    "numbers, dates, decisions, and overall structure; drop filler and repetition. Do not "
+    "add anything that isn't supported by the material. Output only the summary."
+)
+
+
+def _summarize(text, model=None):
+    """Summarize a folder's material with the Lumen model. Isolated so tests can stub it."""
+    import lumen
+    from openai import OpenAI
+    client = OpenAI(base_url=lumen.BASE_URL, api_key=lumen.api_key())
+    resp = client.chat.completions.create(
+        model=model or MODEL,
+        messages=[{"role": "system", "content": SUMMARY_PROMPT},
+                  {"role": "user", "content": text}])
+    return resp.choices[0].message.content.strip()
+
+
+def subfolders(d):
+    """Every subfolder under notes/, as relative paths, deepest-first (children before
+    parents) so summaries can be rebuilt bottom-up."""
+    root = notes_dir(d)
+    out = []
+    if not os.path.isdir(root):
+        return out
+    for dirpath, dirnames, _ in os.walk(root, topdown=False):
+        dirnames[:] = [n for n in dirnames if not n.startswith(".")]
+        if dirpath == root:
+            continue
+        rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        if any(part.startswith(".") for part in rel.split("/")):
+            continue
+        out.append(rel)
+    return out
+
+
+def _folder_input_files(d, folderrel):
+    """Signature of the includable files under notes/<folderrel> (recursive), as
+    {relpath: mtime_ns}. Derived files (summary.txt, .summary.json) and hidden files are
+    excluded — these are exactly the inputs a folder's summary depends on."""
+    base = os.path.join(notes_dir(d), folderrel)
+    sig = {}
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [n for n in dirnames if not n.startswith(".")]
+        for fn in filenames:
+            if fn.startswith(".") or fn == SUMMARY_NAME:
+                continue
+            full = os.path.join(dirpath, fn)
+            if not os.path.isfile(full) or not _includable(full):
+                continue
+            rel = os.path.relpath(full, base).replace(os.sep, "/")
+            try:
+                sig[rel] = os.stat(full).st_mtime_ns
+            except OSError:
+                pass
+    return sig
+
+
+def summary_stale(d, folderrel):
+    """True if notes/<folderrel>/summary.txt is missing or its inputs changed since it was
+    built (a file added, removed, or modified anywhere beneath the folder)."""
+    base = os.path.join(notes_dir(d), folderrel)
+    if not os.path.isfile(os.path.join(base, SUMMARY_NAME)):
+        return True
+    try:
+        with open(os.path.join(base, SUMMARY_META), encoding="utf-8") as f:
+            stored = json.load(f).get("inputs", {})
+    except (OSError, ValueError):
+        return True
+    current = {k: int(v) for k, v in _folder_input_files(d, folderrel).items()}
+    return {k: int(v) for k, v in stored.items()} != current
+
+
+def ensure_summaries(slug, summarize=None, model=None):
+    """Rebuild any missing or stale subfolder summary.txt for a document, bottom-up (so a
+    parent's summary is built from its children's fresh summaries). `summarize` injects a
+    text->text summarizer for tests. Returns the list of rebuilt folders."""
+    if not valid_slug(slug):
+        raise ValueError(f"no such document: {slug!r}")
+    d = doc_dir(slug)
+    if not os.path.isdir(notes_dir(d)):
+        return []
+    summ = summarize or (lambda text: _summarize(text, model=model))
+    rebuilt = []
+    for folderrel in subfolders(d):                 # deepest-first
+        inputs = _folder_input_files(d, folderrel)
+        if not inputs:                              # nothing includable — no summary
+            continue
+        if not summary_stale(d, folderrel):
+            continue
+        rep = _entries_text(d, _entries_for(d, folderrel), label_base=folderrel)
+        if not rep.strip():
+            continue
+        text = summ(rep).strip()
+        base = os.path.join(notes_dir(d), folderrel)
+        _write(os.path.join(base, SUMMARY_NAME), text + "\n")
+        _write(os.path.join(base, SUMMARY_META),
+               json.dumps({"inputs": inputs, "covers": len(inputs),
+                           "generated": datetime.datetime.now().isoformat(timespec="seconds")},
+                          indent=2))
+        rebuilt.append(folderrel)
+    return rebuilt
 
 
 def _slug(name):
@@ -386,15 +564,18 @@ CONSERVATIVE_NOTE = (
 )
 
 
-def generate(slug, model=None, complete=None, conservative=False):
+def generate(slug, model=None, complete=None, conservative=False, summarize=None):
     """Generate a new document.md for a document from its notes.txt + prompt.md,
     archiving the previous one into its History/. `complete` injects a text generator
-    (prompt, notes)->str for tests. When `conservative` is set and a current document
-    already exists, that document is handed to the model as a baseline to revise
-    minimally. Returns a summary."""
+    (prompt, notes)->str for tests; `summarize` injects the folder summarizer. Subfolder
+    summaries are refreshed first (so updated files flow through), then each subfolder is
+    represented by its summary. When `conservative` is set and a current document already
+    exists, that document is handed to the model as a baseline to revise minimally.
+    Returns a summary."""
     if not valid_slug(slug):
         raise ValueError(f"no such document: {slug!r}")
     d = doc_dir(slug)
+    resummarized = ensure_summaries(slug, summarize=summarize, model=model)
     notes = collect_notes(d)
     if not notes.strip():
         raise ValueError("no notes yet — add text to notes.txt, or files under a notes/ "
@@ -412,7 +593,8 @@ def generate(slug, model=None, complete=None, conservative=False):
     archived = _rotate_current(slug)
     _write(doc_path(d), text)
     return {"ok": True, "slug": slug, "archived": archived, "chars": len(text),
-            "conservative": keep_close, "versions": len(history_versions(slug))}
+            "conservative": keep_close, "resummarized": resummarized,
+            "versions": len(history_versions(slug))}
 
 
 # --- diffs (pure) ----------------------------------------------------------------
@@ -468,6 +650,8 @@ def _cli():
                     help="unified diff: current document vs its most recent history")
     ap.add_argument("--close", action="store_true",
                     help="stay close to the current version (revise it minimally)")
+    ap.add_argument("--summaries", action="store_true",
+                    help="rebuild stale subfolder summaries and exit (no document generated)")
     ap.add_argument("--model", help=f"model id (default {MODEL})")
     args = ap.parse_args()
 
@@ -485,6 +669,11 @@ def _cli():
     slug = args.doc or read_active()
     if not slug:
         print("No documents yet. Create one:  ./everdraft.py --new \"My Document\"")
+        return
+    if args.summaries:
+        rebuilt = ensure_summaries(slug, model=args.model)
+        print(f"{slug}: rebuilt {len(rebuilt)} summary(ies)"
+              + (": " + ", ".join(rebuilt) if rebuilt else " (all up to date)."))
         return
     if args.diff:
         vs = history_versions(slug)

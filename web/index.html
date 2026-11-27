@@ -180,9 +180,15 @@ const encPath = p => p.split("/").map(encodeURIComponent).join("/");
 
 // Notes pane when the document's notes are a folder: a read-only list of every file
 // that gets fed to the model (edit them on disk; click to preview one here).
+const chip = (txt, cls) => `<span class="pill ${cls||""}" ${cls?"":`style="background:var(--code);color:var(--muted)"`}>${esc(txt)}</span>`;
+
 function renderNotesFolder(){
   const srcs = state.notes_sources || [], total = state.notes_chars || 0;
   const box = $("notesFolder");
+  const hasSub = srcs.some(s => s.kind === "summary" || (s.path || "").includes("/"));
+  const rebuild = hasSub
+    ? `<span class="spacer" style="flex:1"></span><button class="mini" id="rebuildSum"
+         title="Rebuild each subfolder's summary.txt from its current files">↻ Summaries</button>` : "";
   if (!srcs.length){
     box.innerHTML = '<p class="muted">The <code>notes/</code> folder is empty. Drop in text '
       + 'files — or subfolders of them — then click <b>Generate</b>. Everything under '
@@ -190,17 +196,29 @@ function renderNotesFolder(){
     return;
   }
   box.innerHTML =
-    `<p class="muted" style="margin:0 0 8px">${srcs.length} file${srcs.length>1?"s":""} under `
-    + `<code>notes/</code> · all included · ${total.toLocaleString()} chars</p>`
-    + `<div class="vlist">` + srcs.map(s => `
-        <div class="ver">
-          <span class="vn">${esc(s.path)}</span>
-          ${s.kind && s.kind!=="text" && !/^(md|txt|markdown)$/.test(s.kind)
-            ? `<span class="pill" style="background:var(--code);color:var(--muted)">${esc(s.kind)}</span>` : ""}
+    `<div class="toolbar" style="margin:0 0 8px">
+       <span class="muted">${srcs.length} source${srcs.length>1?"s":""} · all included · ${total.toLocaleString()} chars</span>
+       ${rebuild}
+     </div>`
+    + `<div class="vlist">` + srcs.map(s => {
+        if (s.kind === "summary"){
+          return `<div class="ver">
+            <span class="vn">📁 ${esc(s.path)}/</span>
+            ${chip("summary")}${s.stale ? chip("stale","del") : ""}
+            <span class="vm">covers ${s.covers||0}</span>
+            <span class="spacer"></span>
+            <span class="vm">${fmtSize(s.size)}</span>
+            <a href="#" data-note="${esc(s.summary_path)}">view</a>
+          </div>`;
+        }
+        const kb = (s.kind && !/^(md|txt|markdown|text)$/.test(s.kind)) ? chip(s.kind) : "";
+        return `<div class="ver">
+          <span class="vn">${esc(s.path)}</span>${kb}
           <span class="spacer"></span>
           <span class="vm">${fmtSize(s.size)}</span>
           <a href="#" data-note="${esc(s.path)}">view</a>
-        </div>`).join("") + `</div><div id="noteViewer"></div>`;
+        </div>`;
+      }).join("") + `</div><div id="noteViewer"></div>`;
   box.querySelectorAll("[data-note]").forEach(a => a.onclick = async e => {
     e.preventDefault();
     const d = await jget(`/api/notes/file/${encPath(a.dataset.note)}`);
@@ -209,6 +227,14 @@ function renderNotesFolder(){
       + `<div class="doc">${d.html||""}</div>`;
     $("noteViewer").scrollIntoView({behavior:"smooth", block:"nearest"});
   });
+  const rb = $("rebuildSum");
+  if (rb) rb.onclick = async () => {
+    rb.disabled = true; rb.textContent = "Rebuilding…";
+    const r = await jpost("/api/summaries/refresh");
+    await load();
+    if (r && r.error) $("notesFolder").insertAdjacentHTML("beforeend",
+      `<div class="err">⚠ ${esc(r.error)}</div>`);
+  };
 }
 
 async function load(){

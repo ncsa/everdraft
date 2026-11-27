@@ -184,6 +184,17 @@ def api_prompt():
     return jsonify({"ok": True})
 
 
+@app.route("/api/summaries/refresh", methods=["POST"])
+def api_summaries_refresh():
+    """Rebuild any missing or stale subfolder summaries for the active document."""
+    slug = _active_or_400()
+    try:
+        rebuilt = E.ensure_summaries(slug)
+    except Exception as e:                           # noqa: BLE001  (model / network errors)
+        return jsonify({"ok": False, "error": f"summary refresh failed: {e}"}), 502
+    return jsonify({"ok": True, "rebuilt": rebuilt})
+
+
 @app.route("/api/generate", methods=["POST"])
 def api_generate():
     slug = _active_or_400()

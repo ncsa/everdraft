@@ -53,8 +53,29 @@ lets you draft a document from a pile of source documents instead of one pasted 
   isn't built in. Other binaries (images, `.doc`/`.xls`, etc.) are skipped.
 - In folder mode the Notes panel is **read-only**: it lists exactly which files are
   included (with sizes) and lets you preview any one — you edit the files on disk.
-- If both exist, the `notes/` folder wins; `notes.txt` is used only when there is no
-  folder.
+- You can use **both**: if a `notes/` folder exists *and* there's a sibling `notes.txt`,
+  both are fed in (the loose `notes.txt` is listed as one more source). With no folder,
+  `notes.txt` alone is used, as before.
+
+### Subfolders are represented by a summary
+
+Each **subfolder** under `notes/` gets its own generated `summary.txt`, and that summary —
+not the subfolder's raw files — is what's fed into the document. This keeps big trees of
+source material manageable and gives the model a clean, condensed view of each part.
+
+- Summaries **roll up**: a subfolder's summary is built from its own files *plus* its child
+  subfolders' summaries, bottom-up, so one top-level summary stands in for everything beneath
+  it. Files sitting directly in `notes/` are still included in full.
+- They **auto-refresh**: each time you **Generate** (and via the **↻ Summaries** button),
+  EverDraft rebuilds any summary whose folder changed — a file added, edited, or removed
+  anywhere beneath it. A changed deep file re-summarizes every folder above it. Up-to-date
+  summaries are left untouched.
+- The Notes panel marks each subfolder with a **summary** chip, how many files it **covers**,
+  and a **stale** chip when it's due for a rebuild. Click **view** to read the summary.
+- Each summary lives in `notes/<subfolder>/summary.txt`, with a hidden `.summary.json`
+  tracking what it was built from (so staleness is detected). The `summary.txt` name is
+  reserved — don't hand-author one; it's regenerated. On the command line, rebuild without
+  generating via `./everdraft.py --summaries`.
 
 Each **Generate** (on the active document): saves your on-screen notes/prompt → sends them
 to the model → moves the old `document.md` into that document's `History/` → writes the new
