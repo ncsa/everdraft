@@ -156,8 +156,10 @@ def _looks_text(path):
         return False
 
 
-SUMMARY_NAME = "summary.txt"                        # per-subfolder rollup (generated)
-SUMMARY_META = ".summary.json"                      # its input manifest (for staleness)
+SUMMARY_NAME = ".everdraft_summary.txt"             # per-subfolder rollup (generated; hidden)
+SUMMARY_META = ".everdraft_summary.json"            # its input manifest (for staleness)
+LEGACY_SUMMARY_NAME = "summary.txt"                 # pre-2026-11 name; skipped as input, migrated away
+LEGACY_SUMMARY_META = ".summary.json"               # pre-2026-11 manifest name
 
 
 def _kind(name):
@@ -179,7 +181,7 @@ def _includable(full):
 def _entries_for(d, rel):
     """The effective sources representing the folder notes/<rel> (rel '' = the root):
     every direct, includable file (fed in full) plus each immediate subfolder — represented
-    by its summary.txt when one exists, otherwise expanded into its own files. Returns a
+    by its summary when one exists, otherwise expanded into its own files. Returns a
     list of entries: files {path, size, kind} and summaries {path, kind:'summary',
     summary_path, size, covers, stale}. Paths are relative to notes/."""
     base = os.path.join(notes_dir(d), rel) if rel else notes_dir(d)
@@ -190,7 +192,7 @@ def _entries_for(d, rel):
         return entries
     for fn in names:                                # direct files, in full
         full = os.path.join(base, fn)
-        if fn.startswith(".") or fn == SUMMARY_NAME or not os.path.isfile(full):
+        if fn.startswith(".") or fn == LEGACY_SUMMARY_NAME or not os.path.isfile(full):
             continue
         if not _includable(full):
             continue
@@ -215,7 +217,7 @@ def _entries_for(d, rel):
 
 def notes_sources(d):
     """Effective sources fed to the model for the active document: root files in full,
-    each subfolder represented by its summary.txt when present, plus a sibling notes.txt.
+    each subfolder represented by its summary when present, plus a sibling notes.txt.
     Empty when there is no notes/ folder."""
     if not os.path.isdir(notes_dir(d)):
         return []
@@ -283,7 +285,7 @@ def _entries_text(d, entries, label_base=""):
 
 def collect_notes(d):
     """The notes text handed to the model. With a notes/ folder: root files in full, each
-    subfolder represented by its summary.txt when present (else its files), plus a sibling
+    subfolder represented by its summary when present (else its files), plus a sibling
     notes.txt. With no folder, just read notes.txt."""
     if os.path.isdir(notes_dir(d)):
         return _entries_text(d, notes_sources(d))
@@ -297,6 +299,13 @@ SUMMARY_PROMPT = (
     "numbers, dates, decisions, and overall structure; drop filler and repetition. Do not "
     "add anything that isn't supported by the material. Output only the summary."
 )
+
+
+def _summary_prompt_sig():
+    """Fingerprint of the summarization prompt, stored with each summary so that editing
+    SUMMARY_PROMPT marks every existing summary stale and forces a clean rebuild."""
+    import hashlib
+    return hashlib.sha1(SUMMARY_PROMPT.encode("utf-8")).hexdigest()[:16]
 
 
 def _summarize(text, model=None):
@@ -331,14 +340,14 @@ def subfolders(d):
 
 def _folder_input_files(d, folderrel):
     """Signature of the includable files under notes/<folderrel> (recursive), as
-    {relpath: mtime_ns}. Derived files (summary.txt, .summary.json) and hidden files are
-    excluded — these are exactly the inputs a folder's summary depends on."""
+    {relpath: mtime_ns}. Derived files (the hidden summary + manifest, and the legacy
+    summary.txt) and hidden files are excluded — exactly the inputs a summary depends on."""
     base = os.path.join(notes_dir(d), folderrel)
     sig = {}
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = [n for n in dirnames if not n.startswith(".")]
         for fn in filenames:
-            if fn.startswith(".") or fn == SUMMARY_NAME:
+            if fn.startswith(".") or fn == LEGACY_SUMMARY_NAME:
                 continue
             full = os.path.join(dirpath, fn)
             if not os.path.isfile(full) or not _includable(full):
@@ -352,22 +361,25 @@ def _folder_input_files(d, folderrel):
 
 
 def summary_stale(d, folderrel):
-    """True if notes/<folderrel>/summary.txt is missing or its inputs changed since it was
-    built (a file added, removed, or modified anywhere beneath the folder)."""
+    """True if a folder's summary is missing, its inputs changed since it was built (a file
+    added, removed, or modified anywhere beneath it), or the summarization prompt changed."""
     base = os.path.join(notes_dir(d), folderrel)
     if not os.path.isfile(os.path.join(base, SUMMARY_NAME)):
         return True
     try:
         with open(os.path.join(base, SUMMARY_META), encoding="utf-8") as f:
-            stored = json.load(f).get("inputs", {})
+            meta = json.load(f)
     except (OSError, ValueError):
         return True
+    if meta.get("prompt") != _summary_prompt_sig():         # summarization prompt changed
+        return True
+    stored = meta.get("inputs", {})
     current = {k: int(v) for k, v in _folder_input_files(d, folderrel).items()}
     return {k: int(v) for k, v in stored.items()} != current
 
 
 def ensure_summaries(slug, summarize=None, model=None):
-    """Rebuild any missing or stale subfolder summary.txt for a document, bottom-up (so a
+    """Rebuild any missing or stale subfolder summary for a document, bottom-up (so a
     parent's summary is built from its children's fresh summaries). `summarize` injects a
     text->text summarizer for tests. Returns the list of rebuilt folders."""
     if not valid_slug(slug):
@@ -391,8 +403,16 @@ def ensure_summaries(slug, summarize=None, model=None):
         _write(os.path.join(base, SUMMARY_NAME), text + "\n")
         _write(os.path.join(base, SUMMARY_META),
                json.dumps({"inputs": inputs, "covers": len(inputs),
+                           "prompt": _summary_prompt_sig(),
                            "generated": datetime.datetime.now().isoformat(timespec="seconds")},
                           indent=2))
+        for legacy in (LEGACY_SUMMARY_NAME, LEGACY_SUMMARY_META):   # drop pre-rename leftovers
+            lp = os.path.join(base, legacy)
+            if legacy not in (SUMMARY_NAME, SUMMARY_META) and os.path.isfile(lp):
+                try:
+                    os.remove(lp)
+                except OSError:
+                    pass
         rebuilt.append(folderrel)
     return rebuilt
 
@@ -500,6 +520,277 @@ def _complete(prompt_text, notes_text, model=None):
     return resp.choices[0].message.content.strip()
 
 
+# --- read aloud: text-to-speech via ElevenLabs (leveraged from docent) -----------
+# EverDraft can speak a document aloud. The synthesis is isolated in `_el_convert`
+# (as `_complete` isolates the writing model), so the cleaning / chunking / caching
+# logic is tested without spending an ElevenLabs call. Voice settings and the key
+# mirror docent's: the key comes from $ELEVENLABS_API_KEY, an elevenlabs_key.txt
+# beside this module, or — failing those — docent's own elevenlabs_key.txt next door.
+# The fallback voice when there's no voices.yaml (env-overridable). The default model
+# is a tag-aware one so the "Expressive" toggle's [emotion] cues are honored.
+EL_VOICE_ID = os.environ.get("EVERDRAFT_VOICE_ID", "sJOXQXNK4fB4gu5vBL8z")
+EL_VOICE_MODEL = os.environ.get("EVERDRAFT_VOICE_MODEL", "eleven_v4_turbo")
+EL_OUTPUT_FORMAT = os.environ.get("EVERDRAFT_VOICE_FORMAT", "mp3_44100_128")
+TTS_CHUNK_CHARS = 2500                       # keep each synth request well under limits
+
+# Named voices/personas live in voices.yaml (beside this module): a default `voice:`
+# and a `personas:` list of {name, voice{id,model,output_format}}. Mirrors docent's
+# shape, so the same voice ids work. Absent or unreadable -> the single EL_* voice.
+VOICES_FILE = os.environ.get("EVERDRAFT_VOICES", os.path.join(HERE, "voices.yaml"))
+
+_EL_KEY_FILES = [
+    os.path.join(HERE, "elevenlabs_key.txt"),
+    os.path.join(os.path.dirname(HERE), "docent", "elevenlabs_key.txt"),
+]
+
+
+def elevenlabs_key():
+    """The ElevenLabs API key, or "" if none is configured (so callers fast-fail)."""
+    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if key:
+        return key
+    for p in _EL_KEY_FILES:
+        try:
+            with open(p, encoding="utf-8") as f:
+                k = f.read().strip()
+            if k:
+                return k
+        except OSError:
+            pass
+    return ""
+
+
+def tts_available():
+    return bool(elevenlabs_key())
+
+
+def _norm_voice(v, base):
+    v = v if isinstance(v, dict) else {}
+    return {"id": v.get("id", base["id"]),
+            "model": v.get("model", base["model"]),
+            "output_format": v.get("output_format", base["output_format"])}
+
+
+def _voices():
+    """(default_voice, personas) from voices.yaml. personas is a non-empty list of
+    {name, voice}; the first is the default. Any failure -> the single EL_* voice."""
+    base = {"id": EL_VOICE_ID, "model": EL_VOICE_MODEL, "output_format": EL_OUTPUT_FORMAT}
+    cfg = {}
+    try:
+        import yaml
+        with open(VOICES_FILE, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+    except FileNotFoundError:
+        pass
+    except Exception as e:                           # noqa: BLE001 (missing PyYAML / bad yaml)
+        print(f"[voices] ignoring {VOICES_FILE}: {e}")
+        cfg = {}
+    if isinstance(cfg.get("voice"), dict):
+        base = _norm_voice(cfg["voice"], base)
+    plist = []
+    for p in (cfg.get("personas") or []):
+        if isinstance(p, dict) and str(p.get("name", "")).strip():
+            plist.append({"name": str(p["name"]).strip(),
+                          "voice": _norm_voice(p.get("voice"), base)})
+    if not plist:
+        plist = [{"name": "Default", "voice": base}]
+    return base, plist
+
+
+def personas():
+    """Selectable personas for the UI: [{name, voice}], first is the default."""
+    return _voices()[1]
+
+
+def persona_voice(sel=None):
+    """The voice dict for a persona chosen by name (case-insensitive) or index.
+    Unknown / blank selector -> the default (first) persona's voice."""
+    _, plist = _voices()
+    if sel is None or sel == "":
+        return plist[0]["voice"]
+    try:                                             # by index ("0", 1, ...)
+        return plist[int(sel)]["voice"]
+    except (ValueError, IndexError, TypeError):
+        pass
+    for p in plist:                                  # by name
+        if p["name"].lower() == str(sel).lower():
+            return p["voice"]
+    return plist[0]["voice"]
+
+
+def _default_voice():
+    return persona_voice(None)
+
+
+_MD_PATTERNS = [
+    (re.compile(r"```.*?```", re.DOTALL), " "),             # fenced code blocks
+    (re.compile(r"`([^`]*)`"), r"\1"),                      # inline code
+    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), " "),             # images
+    (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),          # links -> link text
+    (re.compile(r"^\s{0,3}#{1,6}\s*", re.MULTILINE), ""),   # heading markers
+    (re.compile(r"^\s{0,3}>\s?", re.MULTILINE), ""),        # blockquote markers
+    (re.compile(r"^\s{0,3}([-*+]|\d+[.)])\s+", re.MULTILINE), ""),  # list markers
+    (re.compile(r"(\*\*|__|\*|_|~~)"), ""),                 # emphasis
+]
+
+
+def tts_clean(text):
+    """Flatten Markdown to plain words a voice can read naturally."""
+    for pat, repl in _MD_PATTERNS:
+        text = pat.sub(repl, text)
+    text = text.replace("|", " ")                          # table pipes
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _tts_chunks(text, limit=TTS_CHUNK_CHARS):
+    """Split long text into <=limit pieces on paragraph, then sentence, boundaries."""
+    text = text.strip()
+    if not text:
+        return []
+    if len(text) <= limit:
+        return [text]
+    chunks, buf = [], ""
+    for para in re.split(r"\n\s*\n", text):
+        para = para.strip()
+        if not para:
+            continue
+        if buf and len(buf) + len(para) + 2 <= limit:
+            buf += "\n\n" + para
+            continue
+        if buf:
+            chunks.append(buf)
+            buf = ""
+        if len(para) <= limit:
+            buf = para
+            continue
+        for piece in re.split(r"(?<=[.!?])\s+", para):      # oversized paragraph
+            if len(piece) > limit:
+                if buf:
+                    chunks.append(buf)
+                    buf = ""
+                for i in range(0, len(piece), limit):
+                    chunks.append(piece[i:i + limit])
+            elif len(buf) + len(piece) + 1 <= limit:
+                buf = (buf + " " + piece) if buf else piece
+            else:
+                if buf:
+                    chunks.append(buf)
+                buf = piece
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+# Optional "Expressive" pass: a model inserts ElevenLabs [emotion] delivery cues into
+# the SPOKEN copy only (the saved document.md is never touched). Isolated in `_perform`
+# so the plumbing is tested without a model call. A tag-aware voice model (e.g.
+# eleven_v4_turbo) is needed for the cues to actually be acted on.
+EXPRESSIVE_PROMPT = (
+    "You are a voice-delivery director preparing a written document to be read aloud\n"
+    "by a text-to-speech voice. Insert ElevenLabs bracket cues such as [warm],\n"
+    "[thoughtful], [serious], [excited], [gently], or [pause] to shape the spoken\n"
+    "delivery where a shift in tone helps.\n\n"
+    "STRICT RULES:\n"
+    "- Do NOT change, add, remove, reorder, or rephrase any of the document's words.\n"
+    "- Keep every fact, number, name, and punctuation mark exactly as written.\n"
+    "- Add ONLY bracketed [cue] tags, between sentences or phrases. Use them sparingly\n"
+    "  and naturally — a few per section, not on every line.\n"
+    "- Return the full document unchanged except for the added [cues]. No commentary.\n"
+)
+
+
+def _perform(text, model=None):
+    """Insert [emotion] delivery cues for TTS. Isolated so tests can stub it."""
+    import lumen
+    from openai import OpenAI
+    client = OpenAI(base_url=lumen.BASE_URL, api_key=lumen.api_key())
+    resp = client.chat.completions.create(
+        model=model or MODEL,
+        messages=[{"role": "system", "content": EXPRESSIVE_PROMPT},
+                  {"role": "user", "content": text}])
+    return (resp.choices[0].message.content or "").strip() or text
+
+
+def _el_convert(text, voice):
+    """One ElevenLabs synthesis -> MP3 bytes. Isolated so tests never hit the network."""
+    from elevenlabs.client import ElevenLabs
+    client = ElevenLabs(api_key=elevenlabs_key())
+    audio = client.text_to_speech.convert(
+        voice_id=voice["id"], text=text,
+        model_id=voice["model"], output_format=voice["output_format"])
+    return b"".join(audio)
+
+
+def _synthesize(text, voice=None, convert=None):
+    """Clean, chunk, and synthesize `text` to MP3 bytes. `convert(text, voice)` does the
+    actual synthesis (ElevenLabs by default; a stub in tests)."""
+    voice = voice or _default_voice()
+    convert = convert or _el_convert
+    clean = tts_clean(text)
+    if not clean:
+        return b""
+    return b"".join(convert(chunk, voice) for chunk in _tts_chunks(clean))
+
+
+def _audio_dir(slug):
+    return os.path.join(doc_dir(slug), ".audio")
+
+
+def clear_audio_cache(slug):
+    """Drop every cached read-aloud clip for a document. Called when the document
+    changes (a new Generate) so stale paragraph audio isn't kept or left to pile up."""
+    import shutil
+    shutil.rmtree(_audio_dir(slug), ignore_errors=True)
+
+
+def _clip_id(voice, clean_text):
+    import hashlib
+    key = "\n".join([voice["id"], voice["model"], voice["output_format"], clean_text])
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
+
+
+def speak_text(slug, text, voice=None, expressive=False, perform=None, convert=None):
+    """MP3 bytes for an arbitrary piece of a document — the whole thing or a single
+    paragraph — cached under documents/<slug>/.audio/ keyed by voice + expressive +
+    that text. A cache hit replays instantly WITHOUT re-running the (paid) expressive
+    model pass. When `expressive`, a model pass adds [emotion] cues to the spoken copy
+    only. Returns b"" when there's nothing to read."""
+    voice = voice or _default_voice()
+    if not (text or "").strip():
+        return b""
+    base_clean = tts_clean(text)                          # cache on the ORIGINAL text
+    if not base_clean:
+        return b""
+    key = ("expressive\n" if expressive else "") + base_clean
+    cache = os.path.join(_audio_dir(slug), _clip_id(voice, key) + ".mp3")
+    if os.path.exists(cache):                             # same text/voice/mode: replay
+        with open(cache, "rb") as f:
+            return f.read()
+    source = text
+    if expressive:                                        # only now (cache miss) do the pass
+        perform = perform or _perform
+        try:
+            source = perform(text)                        # add [emotion] cues for TTS
+        except Exception as e:                            # noqa: BLE001 (model/network)
+            print(f"[tts] expressive pass failed, reading plainly: {e}")
+    clean = tts_clean(source)                             # strips Markdown, keeps [cues]
+    audio = _synthesize(clean, voice=voice, convert=convert)
+    if audio:
+        os.makedirs(_audio_dir(slug), exist_ok=True)
+        tmp = cache + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(audio)
+        os.replace(tmp, cache)
+    return audio
+
+
+def speak_document(slug, voice=None, expressive=False, perform=None, convert=None):
+    """MP3 bytes for a document's current text (see `speak_text`)."""
+    return speak_text(slug, read_current(slug), voice=voice, expressive=expressive,
+                      perform=perform, convert=convert)
+
+
 def _unwrap(text):
     """If the model wrapped the whole document in a single ```…``` fence, drop it."""
     m = re.match(r"^\s*```[a-zA-Z0-9_-]*\s*\n(.*)\n```\s*$", text, re.DOTALL)
@@ -592,6 +883,8 @@ def generate(slug, model=None, complete=None, conservative=False, summarize=None
     text = _unwrap(gen(prompt_text, notes)).rstrip() + "\n"
     archived = _rotate_current(slug)
     _write(doc_path(d), text)
+    if text.strip() != previous.strip():            # document changed: drop stale read-aloud audio
+        clear_audio_cache(slug)
     return {"ok": True, "slug": slug, "archived": archived, "chars": len(text),
             "conservative": keep_close, "resummarized": resummarized,
             "versions": len(history_versions(slug))}

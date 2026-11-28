@@ -9,3 +9,8 @@ Werkzeug>=3.0
 pypdf>=4.0            # PDF  -> text
 python-docx>=1.1      # DOCX -> text
 openpyxl>=3.1         # XLSX -> text
+
+# Read-aloud (optional): "Read" speaks a document via ElevenLabs. Needs an
+# ElevenLabs key (ELEVENLABS_API_KEY or elevenlabs_key.txt); absent, Read is hidden.
+elevenlabs>=1.0       # text-to-speech
+PyYAML>=6.0           # voices.yaml (named voices / personas for Read)

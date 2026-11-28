@@ -14,6 +14,7 @@ require a login; with no users.csv the app is open (intended for local use).
 """
 import csv
 import hmac
+import io
 import os
 import sys
 
@@ -21,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from flask import Flask, Response, abort, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.security import check_password_hash
 
 import everdraft as E
@@ -141,6 +142,8 @@ def api_state():
         "documents": docs,
         "active": {"slug": slug, "title": E.title_of(slug)},
         "notes_mode": mode,
+        "tts": E.tts_available(),
+        "personas": [p["name"] for p in E.personas()],
         "prompt": E._read(E.prompt_path(d)),
         "current": {"raw": current, "html": render_md(current), "exists": bool(current.strip())},
         "versions": E.history_versions(slug),
@@ -206,6 +209,30 @@ def api_generate():
     except Exception as e:                       # noqa: BLE001  (model / network errors)
         return jsonify({"ok": False, "error": f"generation failed: {e}"}), 502
     return jsonify(res)
+
+
+@app.route("/api/speak", methods=["POST"])
+def api_speak():
+    """Read the active document aloud: synthesize its text to MP3 via ElevenLabs."""
+    slug = _active_or_400()
+    if not E.tts_available():
+        return jsonify({"ok": False, "error": "read-aloud needs an ElevenLabs key "
+                        "(set ELEVENLABS_API_KEY or add elevenlabs_key.txt)"}), 503
+    body = request.get_json(silent=True) or {}
+    text = (body.get("text") or "").strip()          # a single paragraph, else whole doc
+    if len(text) > 100_000:
+        return jsonify({"ok": False, "error": "selection too long to read"}), 413
+    voice = E.persona_voice(body.get("persona"))
+    expressive = bool(body.get("expressive"))
+    try:
+        audio = (E.speak_text(slug, text, voice=voice, expressive=expressive) if text
+                 else E.speak_document(slug, voice=voice, expressive=expressive))
+    except Exception as e:                           # noqa: BLE001  (model / network errors)
+        return jsonify({"ok": False, "error": f"read-aloud failed: {e}"}), 502
+    if not audio:
+        return Response(status=204)                  # nothing to read yet
+    return send_file(io.BytesIO(audio), mimetype="audio/mpeg",
+                     download_name=f"{slug}.mp3")
 
 
 @app.route("/api/version/<name>")

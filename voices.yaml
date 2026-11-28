@@ -1,0 +1,30 @@
+# Read-aloud voices for EverDraft's "Read" button.
+#
+#   voice:     the default voice (used when no persona is picked).
+#   personas:  a list of named choices shown in the header dropdown; the FIRST is
+#              the default. Each persona has an ElevenLabs voice (id + model +
+#              output_format). Fields you leave off a persona fall back to `voice:`.
+#
+# These ids are the same ElevenLabs voices docent uses, so the shared key just works.
+# For the "Expressive" toggle (which inserts [emotion] delivery cues) to actually be
+# heard, the voice model must understand bracket tags — eleven_v4_turbo does.
+#
+# Delete this file (or set EVERDRAFT_VOICES elsewhere) to fall back to one default
+# voice. Env vars EVERDRAFT_VOICE_ID / _MODEL / _FORMAT override the default below.
+
+voice:
+  id: sJOXQXNK4fB4gu5vBL8z
+  model: eleven_v4_turbo
+  output_format: mp3_44100_128
+
+personas:
+  - name: Colleen
+    voice: {id: sJOXQXNK4fB4gu5vBL8z, model: eleven_v4_turbo, output_format: mp3_44100_128}
+  - name: Kenton
+    voice: {id: xQLzZpoMvbPQhcUsVUqe, model: eleven_v4_turbo}
+  - name: Vlad
+    voice: {id: h0W6bJeObKdzPyFielQs, model: eleven_v4_turbo}
+  - name: Srikant
+    voice: {id: knHPJXBtX6QraTVpQx7C, model: eleven_v4_turbo}
+  - name: Pat
+    voice: {id: 4hXaJIKCqezpinwBOiK1, model: eleven_v4_turbo}
