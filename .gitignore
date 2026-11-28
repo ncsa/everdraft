@@ -2,6 +2,10 @@
 *_key.txt
 users.csv
 
+# Self-signed TLS cert/key (generated on first run; key.pem is a private key)
+cert.pem
+key.pem
+
 # Documents are the app's working data: each documents/<slug>/ has its own
 # notes.txt, prompt.md, document.md and History/. The root prompt.md (the template
 # new documents start from) IS tracked.

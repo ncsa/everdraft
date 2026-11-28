@@ -16,6 +16,7 @@ import csv
 import hmac
 import io
 import os
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,6 +32,8 @@ HOST = os.environ.get("EVERDRAFT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("EVERDRAFT_PORT", "5099"))
 WEB = os.path.join(HERE, "web")
 USERS_FILE = os.environ.get("EVERDRAFT_USERS", os.path.join(HERE, "users.csv"))
+CERT_FILE = os.environ.get("EVERDRAFT_CERT", os.path.join(HERE, "cert.pem"))
+KEY_FILE = os.environ.get("EVERDRAFT_KEY", os.path.join(HERE, "key.pem"))
 
 app = Flask(__name__)
 
@@ -278,10 +281,37 @@ def api_dl_version(name):
     return send_from_directory(E.history_dir(E.doc_dir(slug)), name, as_attachment=True)
 
 
+def ensure_cert():
+    """Create a self-signed cert/key beside the app if they don't exist yet (openssl)."""
+    if os.path.exists(CERT_FILE) and os.path.exists(KEY_FILE):
+        return
+    print("Generating a self-signed certificate for HTTPS…")
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048",
+        "-keyout", KEY_FILE, "-out", CERT_FILE, "-days", "3650", "-nodes",
+        "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+    ], check=True)
+
+
 def main():
-    print(f"EverDraft: http://{HOST}:{PORT}  (model={E.MODEL}"
-          + (f", auth via {os.path.basename(USERS_FILE)}" if USERS else ", open — no users.csv") + ")")
-    app.run(host=HOST, port=PORT, threaded=True)
+    # EVERDRAFT_TLS=0 serves plain HTTP — e.g. when a reverse proxy terminates TLS in
+    # front, or for quick local use. Default is self-signed HTTPS.
+    use_tls = os.environ.get("EVERDRAFT_TLS", "1") != "0"
+    scheme = "https" if use_tls else "http"
+    ssl_context = None
+    if use_tls:
+        try:
+            ensure_cert()
+            ssl_context = (CERT_FILE, KEY_FILE)
+        except Exception as e:                      # openssl missing / cert failure: fall back to HTTP
+            print(f"[tls] could not set up HTTPS ({e}); serving plain HTTP. "
+                  f"Set EVERDRAFT_TLS=0 to silence this.")
+            scheme = "http"
+    print(f"EverDraft: {scheme}://{HOST}:{PORT}  (model={E.MODEL}"
+          + (f", auth via {os.path.basename(USERS_FILE)}" if USERS else ", open — no users.csv")
+          + (", self-signed TLS" if ssl_context else "") + ")")
+    app.run(host=HOST, port=PORT, threaded=True, ssl_context=ssl_context)
 
 
 if __name__ == "__main__":

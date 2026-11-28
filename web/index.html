@@ -307,33 +307,55 @@ function renderDoc(){
 const PARA_SEL = "p, h1, h2, h3, h4, h5, h6, li, blockquote";
 function setupParaReader(doc){
   if (!doc || !(state && state.tts)) return;
-  const btn = document.createElement("button");
+  const btn = document.createElement("button");       // 🔊 read just this block
   btn.className = "pread"; btn.title = "Read this paragraph aloud"; btn.textContent = "🔊";
-  doc.appendChild(btn);
-  let target = null, locked = false;
-  const place = el => {                              // position the button at the block's top-right
+  const bfrom = document.createElement("button");      // ⏩ read from this block to the end
+  bfrom.className = "pread pfrom"; bfrom.title = "Read from here to the end of the document"; bfrom.textContent = "⏩";
+  doc.appendChild(btn); doc.appendChild(bfrom);
+  let target = null, locked = false, activeBtn = null;
+  const place = el => {                              // position both buttons at the block's top-right
     target = el;
-    btn.style.top = (el.offsetTop + 2) + "px";
-    btn.style.left = (doc.clientWidth - 30) + "px";
-    btn.classList.add("show");
+    const top = (el.offsetTop + 2) + "px";
+    btn.style.top = top;   btn.style.left = (doc.clientWidth - 30) + "px";   btn.classList.add("show");
+    bfrom.style.top = top; bfrom.style.left = (doc.clientWidth - 58) + "px"; bfrom.classList.add("show");
   };
+  const hideBtns = () => { btn.classList.remove("show"); bfrom.classList.remove("show"); };
+  // Revert both buttons to idle icons. `activeBtn` tracks which one (if any) is mid-read so
+  // its pressed indication can be cleared when the read ends, is stopped, or is superseded.
+  const reset = () => { locked = false; activeBtn = null;
+    btn.classList.remove("playing"); btn.textContent = "🔊";
+    bfrom.classList.remove("playing"); bfrom.textContent = "⏩"; };
   doc.addEventListener("mouseover", e => {
     if (locked) return;
     const el = e.target.closest(PARA_SEL);
-    if (el && doc.contains(el) && el !== btn && (el.textContent || "").trim()) place(el);
+    if (el && doc.contains(el) && el !== btn && el !== bfrom && (el.textContent || "").trim()) place(el);
   });
-  doc.addEventListener("mouseleave", () => { if (!locked){ btn.classList.remove("show"); target = null; } });
+  doc.addEventListener("mouseleave", () => { if (!locked){ hideBtns(); target = null; } });
   btn.addEventListener("mouseenter", () => btn.classList.add("show"));
-  btn.onclick = async (e) => {
+  bfrom.addEventListener("mouseenter", () => { btn.classList.add("show"); bfrom.classList.add("show"); });
+  btn.onclick = async (e) => {                       // 🔊 read just this block (⏹ while playing)
     e.stopPropagation();
-    if (locked){ stopReading(); return; }           // clicking the playing block stops it
+    if (activeBtn === btn){ stopReading(); return; } // clicking the playing block stops it
     const el = target; if (!el) return;
     const txt = (el.textContent || "").trim(); if (!txt) return;
-    locked = true; btn.classList.add("playing"); btn.textContent = "⏹"; el.classList.add("pread-hi");
-    const done = () => { locked = false; btn.classList.remove("playing"); btn.textContent = "🔊";
-                         el.classList.remove("pread-hi"); if (el !== target) btn.classList.remove("show"); };
+    stopReading(); reset();                          // end anything else first
+    locked = true; activeBtn = btn; btn.classList.add("playing"); btn.textContent = "⏹"; el.classList.add("pread-hi");
+    const done = () => { el.classList.remove("pread-hi"); if (activeBtn === btn) reset();
+                         if (el !== target) btn.classList.remove("show"); };
     const ok = await readText(txt, done);
     if (!ok) done();
+  };
+  bfrom.onclick = async (e) => {                     // ⏩ read from this block to the end (⏹ while playing)
+    e.stopPropagation();
+    if (activeBtn === bfrom){ stopReading(); return; }  // clicking it again stops the run
+    const el = target; if (!el) return;
+    let top = el; while (top && top.parentElement !== doc) top = top.parentElement;  // its top-level block
+    if (!top) return;
+    stopReading(); reset();                          // end any single-block/other read first
+    locked = true; activeBtn = bfrom; bfrom.classList.add("playing"); bfrom.textContent = "⏹";
+    await readWhole(top);                            // resolves when the run ends or is stopped
+    if (activeBtn === bfrom) reset();
+    if (el !== target) hideBtns();
   };
 }
 
@@ -512,15 +534,24 @@ async function readText(text, onend){
   return how !== "error";
 }
 
-// Read the WHOLE document block-by-block, like docent: play each paragraph as soon as it's
-// ready while the next one is already being synthesized — so playback starts fast instead
-// of waiting for one giant clip. Each block is highlighted as it's spoken.
-async function readWhole(){
+// The document's readable top-level blocks, in order (what a whole-doc read walks).
+function docBlocks(doc){
+  return Array.from(doc.children).filter(el =>
+    el.nodeType === 1 && !el.classList.contains("pread") && (el.textContent || "").trim().length);
+}
+
+// Read the document block-by-block, like docent: play each paragraph as soon as it's ready
+// while the next one is already being synthesized — so playback starts fast instead of
+// waiting for one giant clip. Each block is highlighted as it's spoken. With `startEl` it
+// begins at that block and continues to the end (used by the per-paragraph "from here");
+// with no argument it reads the whole document from the top.
+async function readWhole(startEl){
   const doc = $("body").querySelector(".doc");
   if (!doc) return;
-  const blocks = Array.from(doc.children).filter(el =>
-    el.nodeType === 1 && !el.classList.contains("pread") && (el.textContent || "").trim().length);
+  const blocks = docBlocks(doc);
   if (!blocks.length) return;
+  let start = 0;
+  if (startEl){ const idx = blocks.indexOf(startEl); if (idx > 0) start = idx; }
   stopReading();
   const myToken = ++seqToken;                             // claim this run
   seqRunning = true;
@@ -528,8 +559,8 @@ async function readWhole(){
   let curHi = null, started = false;
   const clearHi = () => { if (curHi){ curHi.classList.remove("pread-hi"); curHi = null; } };
   onStop = () => { clearHi(); };                          // stopReading() calls this to un-highlight
-  let pending = fetchClip(blocks[0].textContent.trim());  // prefetch the first block
-  for (let i = 0; i < blocks.length; i++){
+  let pending = fetchClip(blocks[start].textContent.trim()); // prefetch the first block to read
+  for (let i = start; i < blocks.length; i++){
     const res = await pending;
     if (myToken !== seqToken) return;                     // stopped while fetching
     pending = (i + 1 < blocks.length)                     // kick off the NEXT while we play this one
@@ -593,9 +624,23 @@ async function exportWithAudio(){
       if (!res.blob) continue;                              // nothing to read in this block
       let src;
       try { src = await blobToDataURL(res.blob); } catch(e){ failed++; continue; }
+      // Each clip sits in a row: 🔊 play just this block, ⏵ from here to the end, and the native
+      // player — which stays hidden until this clip is the one playing (one scrubber at a time).
+      // The block a clip narrates is its row's previous sibling.
+      const wrap = document.createElement("div");
+      wrap.className = "clipwrap";
+      const one = document.createElement("button");
+      one.className = "ctl pthis"; one.type = "button";
+      one.title = "Play just this paragraph"; one.textContent = "🔊";
+      one.dataset.idle = "🔊"; one.dataset.on = "⏹";
+      const from = document.createElement("button");
+      from.className = "ctl fromhere"; from.type = "button";
+      from.title = "Play from this paragraph to the end"; from.textContent = "▶ from here";
+      from.dataset.idle = "▶ from here"; from.dataset.on = "⏹ stop";
       const audio = document.createElement("audio");
       audio.className = "clip"; audio.controls = true; audio.preload = "none"; audio.src = src;
-      blocks[i].insertAdjacentElement("afterend", audio);
+      wrap.appendChild(one); wrap.appendChild(from); wrap.appendChild(audio);
+      blocks[i].insertAdjacentElement("afterend", wrap);
       clips++;
     }
     if (!clips){ showReadErr("Nothing could be synthesized — the saved file would have no audio."); return; }
@@ -655,21 +700,39 @@ function SAVE_HTML(title, meta, bodyHTML, clips){
     + ".doc blockquote{border-left:3px solid #c9d3df;margin:.8em 0;padding:.2em 0 .2em 14px;color:#39485c}"
     + ".doc table{border-collapse:collapse}.doc th,.doc td{border:1px solid #d7dde5;padding:4px 8px}"
     + ".doc img{max-width:100%}"
-    + "audio.clip{display:block;width:100%;margin:6px 0 14px}"
+    + ".clipwrap{display:flex;align-items:center;gap:8px;margin:6px 0 14px}"
+    + "audio.clip{flex:1;min-width:0;margin:0;display:none}"     // hidden until this clip is the one playing
+    + "audio.clip.showing{display:block}"                        // only the current clip shows its scrubber
+    + ".ctl{font-family:var(--font);font-size:12px;white-space:nowrap;padding:5px 11px;"
+    + "border:1px solid #c9d3df;border-radius:16px;background:#fff;color:var(--bar);cursor:pointer}"
+    + ".ctl:hover{background:#eef3f8}"
+    + ".ctl.on{background:var(--bar);color:#fff;border-color:var(--bar)}"
     + ".speaking{background:var(--hl);border-radius:6px;box-shadow:0 0 0 6px var(--hl)}"
     + "</style></head><body>"
     + "<header><div><h1>" + title + "</h1><div class=\"meta\">" + meta + "</div></div>"
     + (clips ? '<button id="playall">▶ Play all</button>' : "")
     + "</header><main><div class=\"doc\">" + bodyHTML + "</div></main>"
-    + "<script>(function(){var b=document.getElementById('playall');if(!b)return;"
-    + "var cs=[].slice.call(document.querySelectorAll('audio.clip')),i=0,on=false,hl=null;"
+    + "<script>(function(){"
+    + "var cs=[].slice.call(document.querySelectorAll('audio.clip'));if(!cs.length)return;"
+    + "var froms=[].slice.call(document.querySelectorAll('button.fromhere'));"
+    + "var ones=[].slice.call(document.querySelectorAll('button.pthis'));"
+    + "var b=document.getElementById('playall'),i=0,on=false,single=false,hl=null,af=null;"
+    + "function blockOf(a){var w=a.closest('.clipwrap');return w?w.previousElementSibling:null;}"
     + "function unhl(){if(hl){hl.classList.remove('speaking');hl=null;}}"
-    + "function stop(){on=false;cs.forEach(function(a){a.pause();});unhl();b.textContent='\\u25B6 Play all';}"
-    + "function play(){if(i>=cs.length){stop();i=0;return;}var a=cs[i];unhl();"
-    + "var blk=a.previousElementSibling;if(blk){hl=blk;blk.classList.add('speaking');"
+    + "function showOnly(a){cs.forEach(function(c){c.classList.toggle('showing',c===a);});}"  // one scrubber at a time
+    + "function setAf(btn){if(af){af.classList.remove('on');af.textContent=af.getAttribute('data-idle');}af=btn;"
+    + "if(af){af.classList.add('on');af.textContent=af.getAttribute('data-on');}}"             // active control → ⏹
+    + "function stop(){on=false;single=false;cs.forEach(function(a){a.pause();a.classList.remove('showing');});"
+    + "unhl();setAf(null);if(b)b.textContent='\\u25B6 Play all';}"
+    + "function play(){if(i>=cs.length){stop();i=0;return;}var a=cs[i];unhl();showOnly(a);"
+    + "var blk=blockOf(a);if(blk){hl=blk;blk.classList.add('speaking');"
     + "blk.scrollIntoView({block:'center',behavior:'smooth'});}"
-    + "a.onended=function(){i++;play();};a.play().catch(stop);}"
-    + "b.onclick=function(){if(on){stop();return;}on=true;i=0;b.textContent='\\u23F8 Stop';play();};"
+    + "a.onended=function(){if(single){stop();return;}i++;play();};a.play().catch(stop);}"
+    + "function run(idx,src,one){stop();single=!!one;i=idx;on=true;setAf(src||null);"
+    + "if(b)b.textContent='\\u23F8 Stop';play();}"
+    + "if(b)b.onclick=function(){if(on){stop();return;}run(0,null,false);};"                   // Play all from top
+    + "froms.forEach(function(fb,k){fb.onclick=function(){if(on&&af===fb){stop();return;}run(k,fb,false);};});"
+    + "ones.forEach(function(ob,k){ob.onclick=function(){if(on&&af===ob){stop();return;}run(k,ob,true);};});"
     + "})();<\/script></body></html>";
 }
 

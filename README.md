@@ -17,10 +17,17 @@ It reuses the pieces from the other apps here: the NCSA **Lumen** model gateway
 ```bash
 echo 'sk-...' > lumen_key.txt     # your Lumen key (gitignored)
 source setup.sh                   # creates .venv, installs deps, loads the key
-./server.py                       # http://127.0.0.1:5099
+./server.py                       # https://127.0.0.1:5099
 ```
 
 Open the URL, edit the notes and the prompt, and click **Generate**.
+
+The server runs over **HTTPS** with a self-signed certificate it generates on first run
+(`cert.pem` / `key.pem` beside the app, both gitignored — needs `openssl` on `PATH`). Your
+browser will warn once about the self-signed cert; accept it to proceed. HTTPS keeps the
+page, your login (if you add a `users.csv`), and the document content encrypted in transit —
+worth it on any shared network. If something else terminates TLS in front of the app (a
+reverse proxy), or you just want plain HTTP locally, set `EVERDRAFT_TLS=0`.
 
 ## How it works
 
@@ -129,20 +136,27 @@ voice stack as docent), streaming it back as one MP3 you can **Stop** at any tim
   it starts speaking, and the next block is already being synthesized in the background — so
   playback begins in about the time it takes to voice one paragraph, not the whole piece.
   Each block is highlighted and scrolled into view as it's read.
-- **Read one paragraph.** Hover any block in the document (paragraph, heading, list item,
-  quote) and a small 🔊 appears at its right edge — click it to hear just that block, in the
-  same voice + Expressive mode. The block is highlighted while it plays; click again (or the
-  header **Read**, or another block) to stop. Handy for re-hearing a single sentence.
+- **Read one paragraph, or from here on.** Hover any block in the document (paragraph,
+  heading, list item, quote) and two small buttons appear at its right edge: **🔊** reads just
+  that block, and **⏩** reads *from that block to the end* of the document (streaming onward,
+  block by block, like the header **Read**). Both use the chosen voice + Expressive mode and
+  highlight each block as it plays; the button you pressed turns into a **⏹** while it reads —
+  click it again (or the header **Read**, now **⏹ Stop**, or another block) to stop. Handy for
+  re-hearing a single sentence, or picking up partway through.
 - **No length cap.** A paragraph longer than the voice model's limit is itself split into
   chunks and stitched back into one clip, so any block reads cleanly.
 - **Save with audio (offline read-along).** Click **⬇ Save with audio** in the header to
   download a single self-contained `.html` of the document with its narration baked in. Each
   block is synthesized in the chosen voice + Expressive mode (reusing the cache, so blocks you
   already read cost nothing) and embedded as a base64 MP3; the saved file lays the document out
-  block-by-block with an inline player after each one, plus a **▶ Play all** button that reads
-  straight through, highlighting and scrolling to each block as it goes. It works entirely
-  offline — no server, no key — so it's an easy way to share a listenable copy. (Like docent's
-  "Save session", it's assembled client-side.)
+  block-by-block with a compact **🔊** (play just this block) and **▶ from here** beside each
+  one. Three ways to listen: a **▶ Play all** button that reads the whole thing straight through;
+  **🔊** to hear a single paragraph; or **▶ from here** to start at a block and continue to the
+  end. To keep the page clean, the audio scrubbers stay hidden — only the block that's *currently
+  playing* reveals its progress bar, one at a time. The read-through modes highlight and scroll to
+  each block as they go; the header button becomes **⏸ Stop** and whichever control you pressed
+  turns into **⏹** (click it to halt). It works entirely offline — no server, no key — so it's an
+  easy way to share a listenable copy. (Like docent's "Save session", it's assembled client-side.)
 
 ## Command line
 
@@ -162,6 +176,8 @@ With no `--doc`, commands act on the active document (the one selected in the UI
 | `LUMEN_API_KEY` | model API key (else `lumen_key.txt`) | — |
 | `EVERDRAFT_MODEL` | model id (falls back to `DOCENT_CHAT_MODEL`) | `glm-5.3` |
 | `EVERDRAFT_HOST` / `EVERDRAFT_PORT` | bind address / port | `127.0.0.1` / `5099` |
+| `EVERDRAFT_TLS` | `0` serves plain HTTP (e.g. behind a TLS-terminating proxy); otherwise self-signed HTTPS | `1` |
+| `EVERDRAFT_CERT` / `EVERDRAFT_KEY` | TLS cert / key paths (auto-generated if missing) | `cert.pem` / `key.pem` |
 | `EVERDRAFT_USERS` | path to a `users.csv` to require login | (open if absent) |
 | `ELEVENLABS_API_KEY` | key for **Read** aloud (else `elevenlabs_key.txt`, else docent's) | — |
 | `EVERDRAFT_VOICES` | path to the voices/personas YAML | `voices.yaml` |
